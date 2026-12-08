@@ -47,6 +47,16 @@ impl App {
     }
 
     fn apply_details(&mut self, pkg: String, load: DetailsLoad, result: anyhow::Result<Details>) {
+        // A stale answer — for a package no longer awaited, or a basic load
+        // overtaken by a deps/uses request — must not clear the flag for the
+        // request still in flight.
+        let answers_pending = self.pending_details.as_deref() == Some(pkg.as_str())
+            && (matches!(load, DetailsLoad::Full) || !self.pending_details_full);
+        if answers_pending {
+            self.pending_details = None;
+            self.pending_details_full = false;
+        }
+
         match result {
             Ok(details) => {
                 // LruCache doesn't have entry API, so we handle it manually
@@ -63,7 +73,6 @@ impl App {
             Err(err) => self.report_failure(err, "Details failed"),
         }
 
-        self.pending_details = None;
         self.last_refresh = Instant::now();
     }
 

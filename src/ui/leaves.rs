@@ -27,7 +27,12 @@ pub fn draw_leaves_panel(frame: &mut ratatui::Frame, area: Rect, app: &App, is_f
         let casks = &app.filtered_casks;
         let title = format!(" Casks ({})", casks.len());
         let rows = if casks.is_empty() {
-            vec![styled_item("  No casks found", theme.text_muted)]
+            let empty_label = if app.casks.is_empty() && app.casks_job.is_running() {
+                "  Loading casks..."
+            } else {
+                "  No casks found"
+            };
+            vec![styled_item(empty_label, theme.text_muted)]
         } else {
             casks
                 .iter()
@@ -75,8 +80,12 @@ pub fn draw_leaves_panel(frame: &mut ratatui::Frame, area: Rect, app: &App, is_f
                 } else {
                     "  No outdated data yet (press h)"
                 }
-            } else {
+            } else if app.leaves.is_empty() && app.leaves_job.is_running() {
+                "  Loading formulae..."
+            } else if app.leaves.is_empty() {
                 "  Nothing installed found"
+            } else {
+                "  No matches"
             };
             vec![styled_item(empty_label, theme.text_muted)]
         } else {

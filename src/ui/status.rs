@@ -13,9 +13,7 @@ type StatusLine = (String, Color);
 /// How many scrollable lines the active tab renders, which bounds how far it
 /// can scroll.
 pub fn item_count(app: &App) -> usize {
-    app.system_status
-        .as_ref()
-        .map_or(0, |status| build_tab_items(app, status).len())
+    build_tab_items(app, app.system_status.as_ref()).len()
 }
 
 pub fn tab_at_column(app: &App, area: Rect, column: u16) -> Option<StatusTab> {
@@ -64,17 +62,12 @@ pub fn draw_status_panel(frame: &mut ratatui::Frame, area: Rect, app: &App, is_f
     let theme = &app.theme;
     let mut lines = Vec::new();
 
-    if app.status_job.is_running() {
-        lines.push(styled_line("  Checking status...", theme.text_muted));
-    } else if let Some(system_status) = &app.system_status {
-        let scroll_items = build_tab_items(app, system_status);
-        append_scrolled_lines(app, &mut lines, &scroll_items);
-    } else {
-        lines.push(styled_line(
-            "  Press 'h' for status check",
-            theme.text_muted,
-        ));
-    }
+    // A refresh keeps showing the last snapshot rather than blanking every
+    // tab: one follows each successful command, and blanking would hide the
+    // command's own result in the Activity tab. The Activity tab says a
+    // refresh is under way.
+    let scroll_items = build_tab_items(app, app.system_status.as_ref());
+    append_scrolled_lines(app, &mut lines, &scroll_items);
 
     append_last_error_line(app, &mut lines);
 
@@ -107,14 +100,26 @@ pub fn draw_status_panel(frame: &mut ratatui::Frame, area: Rect, app: &App, is_f
     frame.render_widget(paragraph, area);
 }
 
-fn build_tab_items(app: &App, system_status: &StatusSnapshot) -> Vec<StatusLine> {
-    match app.status_tab {
-        StatusTab::Activity => build_activity_items(app, system_status),
-        StatusTab::Issues => build_issues_items(app),
-        StatusTab::Outdated => build_outdated_items(app, system_status),
-        StatusTab::Services => build_services_items(app, system_status),
-        StatusTab::History => build_history_items(app),
+/// Issues and History stand on their own; the rest need a status snapshot,
+/// and say why there is none yet.
+fn build_tab_items(app: &App, system_status: Option<&StatusSnapshot>) -> Vec<StatusLine> {
+    match (app.status_tab, system_status) {
+        (StatusTab::Activity, _) => build_activity_items(app, system_status),
+        (StatusTab::Issues, _) => build_issues_items(app),
+        (StatusTab::History, _) => build_history_items(app),
+        (StatusTab::Outdated, Some(status)) => build_outdated_items(app, status),
+        (StatusTab::Services, Some(status)) => build_services_items(app, status),
+        (StatusTab::Outdated | StatusTab::Services, None) => vec![no_snapshot_item(app)],
     }
+}
+
+fn no_snapshot_item(app: &App) -> StatusLine {
+    let message = if app.status_job.is_running() {
+        "Checking status..."
+    } else {
+        "Press 'h' for status check"
+    };
+    (message.to_string(), app.theme.text_muted)
 }
 
 fn build_outdated_items(app: &App, system_status: &StatusSnapshot) -> Vec<StatusLine> {
@@ -289,7 +294,7 @@ fn build_history_items(app: &App) -> Vec<StatusLine> {
         .collect()
 }
 
-fn build_activity_items(app: &App, system_status: &StatusSnapshot) -> Vec<StatusLine> {
+fn build_activity_items(app: &App, system_status: Option<&StatusSnapshot>) -> Vec<StatusLine> {
     let mut items = Vec::new();
 
     if let Some(command_items) = build_pending_command_items(app) {
@@ -303,7 +308,10 @@ fn build_activity_items(app: &App, system_status: &StatusSnapshot) -> Vec<Status
     }
 
     if items.is_empty() {
-        items = build_status_snapshot_items(app, system_status);
+        items = match system_status {
+            Some(status) => build_status_snapshot_items(app, status),
+            None => vec![no_snapshot_item(app)],
+        };
     }
 
     if !app.command_job.is_running() {
@@ -620,8 +628,64 @@ fn text_width(value: &str) -> u16 {
 mod tests {
     use ratatui::layout::Rect;
 
-    use super::tab_at_column;
-    use crate::app::{App, StatusTab};
+    use std::time::Instant;
+
+    use super::{build_tab_items, tab_at_column};
+    use crate::app::{App, StatusTab, Toast, ToastLevel};
+    use crate::brew::StatusSnapshot;
+
+    fn texts(app: &App) -> Vec<String> {
+        build_tab_items(app, app.system_status.as_ref())
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    /// Every successful command triggers a status refresh; the panel used to
+    /// blank to "Checking status..." for it, hiding the command's own result.
+    #[test]
+    fn a_refresh_keeps_showing_the_last_snapshot() {
+        let mut app = App::new();
+        app.system_status = Some(StatusSnapshot {
+            outdated_packages: vec!["wget".to_string()],
+            ..StatusSnapshot::default()
+        });
+        app.toast = Some(Toast {
+            level: ToastLevel::Success,
+            message: "Install succeeded for wget".to_string(),
+            created_at: Instant::now(),
+        });
+        app.status_job.start();
+
+        let activity = texts(&app);
+        assert!(
+            activity
+                .iter()
+                .any(|line| line.contains("Install succeeded"))
+        );
+        assert!(
+            activity
+                .iter()
+                .any(|line| line.contains("Refreshing status"))
+        );
+
+        app.status_tab = StatusTab::Outdated;
+        assert!(texts(&app).iter().any(|line| line.contains("wget")));
+    }
+
+    #[test]
+    fn history_does_not_wait_for_a_status_snapshot() {
+        let mut app = App::new();
+        app.status_tab = StatusTab::History;
+        assert!(
+            texts(&app)
+                .iter()
+                .any(|line| line.contains("No commands yet"))
+        );
+
+        app.status_tab = StatusTab::Outdated;
+        assert!(texts(&app).iter().any(|line| line.contains("status check")));
+    }
 
     #[test]
     fn maps_clicks_to_expected_tabs() {

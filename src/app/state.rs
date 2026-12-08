@@ -33,6 +33,7 @@ impl App {
             selected_cask_index: Some(0),
             details_cache: LruCache::new(NonZeroUsize::new(DETAILS_CACHE_CAPACITY).unwrap()),
             pending_details: None,
+            pending_details_full: false,
             package_results: Vec::new(),
             view_mode: ViewMode::Details,
             sizes: Vec::new(),
@@ -137,6 +138,9 @@ impl App {
     /// Call this when the selection changes (scrolling through list)
     /// Tracks rapid scrolling to avoid excessive detail fetches
     pub fn on_selection_change(&mut self) {
+        // A new package starts at the top of its details; an offset kept from
+        // a longer one would otherwise scroll the new one out of sight.
+        self.details_scroll_offset = 0;
         self.last_selection_change = Some(Instant::now());
         // Increment counter, saturating at 255
         self.recent_selection_count = self.recent_selection_count.saturating_add(1);
@@ -213,6 +217,10 @@ impl App {
         if self.status_tab != tab {
             self.status_tab = tab;
             self.status_scroll_offset = 0;
+            // The Services tab scrolls with its selection.
+            if tab == StatusTab::Services {
+                self.reconcile_service_selection();
+            }
         }
     }
 
@@ -249,6 +257,7 @@ impl App {
             self.leaves_outdated_only = false;
         }
 
+        self.details_scroll_offset = 0;
         self.set_status(format!("View: {}", self.active_package_kind.plural()));
     }
 
@@ -287,7 +296,8 @@ impl App {
                 }
             }
             FocusedPanel::Details => {
-                self.details_scroll_offset += 1;
+                let max_scroll = crate::ui::details_line_count(self).saturating_sub(1);
+                self.details_scroll_offset = (self.details_scroll_offset + 1).min(max_scroll);
             }
         }
     }
@@ -312,4 +322,56 @@ fn detect_mouse_enabled() -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brew::ServiceEntry;
+
+    fn service(name: &str) -> ServiceEntry {
+        ServiceEntry {
+            name: name.to_string(),
+            status: "started".to_string(),
+            ..ServiceEntry::default()
+        }
+    }
+
+    #[test]
+    fn a_new_selection_starts_details_at_the_top() {
+        let mut app = App::new();
+        app.details_scroll_offset = 40;
+        app.on_selection_change();
+        assert_eq!(app.details_scroll_offset, 0);
+    }
+
+    #[test]
+    fn details_cannot_scroll_past_their_content() {
+        let mut app = App::new();
+        app.focus_panel = FocusedPanel::Details;
+        for _ in 0..500 {
+            app.scroll_focused_down();
+        }
+        assert!(app.details_scroll_offset < crate::ui::details_line_count(&app));
+    }
+
+    /// Status and cask refreshes reconcile the service selection; that used
+    /// to reset the shared scroll whichever tab was showing.
+    #[test]
+    fn service_reconciliation_leaves_other_tabs_scrolled() {
+        let mut app = App::new();
+        app.system_status = Some(StatusSnapshot {
+            services: vec![service("a"), service("b"), service("c")],
+            ..StatusSnapshot::default()
+        });
+        app.status_tab = StatusTab::Outdated;
+        app.status_scroll_offset = 3;
+
+        app.reconcile_service_selection();
+        assert_eq!(app.status_scroll_offset, 3);
+
+        app.services_selected_index = Some(2);
+        app.select_status_tab(StatusTab::Services);
+        assert_eq!(app.status_scroll_offset, 2, "scroll follows the selection");
+    }
 }

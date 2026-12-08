@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Details no longer go blank after scrolling: the scroll resets for each new package and stops at the last line
+- Details follow the selected package again after leaving the status panel on its Services tab, instead of staying on the Service Inspector
+- The status panel keeps showing its tabs during a refresh instead of blanking to "Checking status...", so the result of a finished install, upgrade or pin is no longer hidden by the refresh that follows it
+- Pressing a command while another is running says so on the status line, instead of dropping it while claiming it had started
+- `d` is no longer ignored while basic details for the same package are still loading, and a late answer for a package you moved past no longer clears the loading state of the current one
+- Details start loading about 300ms after the selection settles, instead of up to a second later
+- `h` re-runs `brew doctor` too, so the Issues tab no longer goes stale
+- The installed list says "Loading formulae..." during startup instead of "Nothing installed found", and "No matches" when a filter hides everything
+- While browsing search results, `?`, `q`, `Tab`, `Enter`, `d` and `g` work again
+- Status and cask refreshes no longer scroll the Outdated or Issues tab back to the top
+- Installed-list filtering no longer matches every non-ASCII package name
+
 ## [0.7.1] - 2026-10-05
 
 ### Fixed

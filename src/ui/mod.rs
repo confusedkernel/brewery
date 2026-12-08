@@ -17,6 +17,7 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::app::{App, FocusedPanel};
 use crate::theme::ThemeMode;
 
+pub use details::line_count as details_line_count;
 pub use status::{item_count as status_item_count, tab_at_column as status_tab_at_column};
 
 pub fn draw(frame: &mut ratatui::Frame, app: &App) {

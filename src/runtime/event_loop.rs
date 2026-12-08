@@ -80,7 +80,13 @@ pub async fn run_app(
             DETAILS_DEBOUNCE,
         );
 
-        let tick_rate = if app.is_busy() {
+        // Polling blocks the loop, so an idle-length wait would hold the
+        // details debounce (and any message that lands meanwhile) for up to a
+        // second. Stay on the short tick while a selection is settling.
+        let settling = app
+            .last_selection_change
+            .is_some_and(|changed| changed.elapsed() < DETAILS_DEBOUNCE * 2);
+        let tick_rate = if app.is_busy() || settling || app.pending_details.is_some() {
             ACTIVE_TICK_RATE
         } else {
             IDLE_TICK_RATE

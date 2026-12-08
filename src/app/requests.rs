@@ -16,8 +16,10 @@ impl App {
         spawn_request(tx, async { Message::Leaves(fetch_leaves().await) });
     }
 
+    /// Details for whatever is selected: a search result while searching,
+    /// otherwise the installed package.
     pub fn request_details(&mut self, load: DetailsLoad, tx: &MessageTx) {
-        let Some(pkg) = self.selected_installed_package().map(str::to_string) else {
+        let Some(pkg) = self.selected_package_name().map(str::to_string) else {
             return;
         };
 
@@ -33,7 +35,13 @@ impl App {
     }
 
     fn request_details_inner(&mut self, pkg: &str, load: DetailsLoad, tx: &MessageTx, force: bool) {
-        if self.pending_details.as_deref() == Some(pkg) {
+        // Only a duplicate if what is in flight already covers this load: a
+        // basic load running for the package must not swallow a request for
+        // its deps/uses.
+        let wants_full = matches!(load, DetailsLoad::Full);
+        if self.pending_details.as_deref() == Some(pkg)
+            && (self.pending_details_full || !wants_full)
+        {
             return;
         }
 
@@ -49,6 +57,7 @@ impl App {
 
         let pkg = pkg.to_string();
         self.pending_details = Some(pkg.clone());
+        self.pending_details_full = wants_full;
         // Details load on every selection change, so they update the status
         // line without forcing a redraw of their own.
         self.status = match load {
@@ -116,10 +125,16 @@ impl App {
         spawn_request(tx, async { Message::Doctor(fetch_doctor().await) });
     }
 
-    pub fn request_command(&mut self, kind: CommandKind, args: &[&str], tx: &MessageTx) {
-        if !self.command_job.start() {
-            return;
+    /// Starts a command, or explains on the status line why it cannot: only
+    /// one runs at a time. Returns whether it started, so callers only claim
+    /// the status line for a command that is actually running.
+    pub fn request_command(&mut self, kind: CommandKind, args: &[&str], tx: &MessageTx) -> bool {
+        if self.command_job.is_running() {
+            let running = self.last_command.map_or("a command", CommandKind::label);
+            self.set_request_status(format!("Busy: wait for {running} to finish"));
+            return false;
         }
+        self.command_job.start();
 
         self.last_command = Some(kind);
         self.last_command_target = if kind.has_named_target() {
@@ -138,6 +153,7 @@ impl App {
             let result = run_command(kind.binary(), &arg_refs).await;
             Message::Command { kind, result }
         });
+        true
     }
 
     fn set_request_status(&mut self, status: impl Into<String>) {
@@ -154,4 +170,64 @@ where
     tokio::spawn(async move {
         let _ = tx.send(task.await);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    /// A command pressed while another runs used to vanish: the request was
+    /// dropped, and the caller then claimed the status line as if it ran.
+    #[tokio::test]
+    async fn a_second_command_is_refused_out_loud() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new();
+        app.command_job.start();
+        app.last_command = Some(CommandKind::Upgrade);
+
+        assert!(!app.request_command(CommandKind::Install, &["install", "wget"], &tx));
+        assert!(app.status.contains("upgrade"), "status: {}", app.status);
+        assert_eq!(app.last_command, Some(CommandKind::Upgrade));
+    }
+
+    #[tokio::test]
+    async fn deps_are_not_swallowed_by_a_basic_load_in_flight() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new();
+        app.pending_details = Some("wget".to_string());
+        app.pending_details_full = false;
+
+        app.request_details_for("wget", DetailsLoad::Full, &tx);
+        assert!(app.pending_details_full, "the deps/uses load should start");
+
+        // The basic load lands first; the deps/uses one is still awaited.
+        app.apply_message(Message::Details {
+            pkg: "wget".to_string(),
+            load: DetailsLoad::Basic,
+            result: Err(anyhow::anyhow!("ignored")),
+        });
+        assert_eq!(app.pending_details.as_deref(), Some("wget"));
+
+        app.apply_message(Message::Details {
+            pkg: "wget".to_string(),
+            load: DetailsLoad::Full,
+            result: Err(anyhow::anyhow!("ignored")),
+        });
+        assert!(app.pending_details.is_none());
+    }
+
+    #[test]
+    fn a_stale_details_answer_leaves_the_pending_request_alone() {
+        let mut app = App::new();
+        app.pending_details = Some("curl".to_string());
+
+        app.apply_message(Message::Details {
+            pkg: "wget".to_string(),
+            load: DetailsLoad::Basic,
+            result: Err(anyhow::anyhow!("ignored")),
+        });
+        assert_eq!(app.pending_details.as_deref(), Some("curl"));
+    }
 }

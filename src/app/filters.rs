@@ -173,23 +173,29 @@ impl App {
         self.step_service_selection(StepDirection::Prev);
     }
 
+    /// Keeps the service selection on a visible service after the list or its
+    /// filters change. The status scroll is shared by every tab, so it only
+    /// follows the selection while the Services tab is the one showing;
+    /// otherwise a background refresh would yank the Outdated or Issues tab
+    /// back to the top.
     pub fn reconcile_service_selection(&mut self) {
         let filtered = self.filtered_service_indices();
-        if filtered.is_empty() {
+        let position = if filtered.is_empty() {
             self.services_selected_index = None;
-            self.status_scroll_offset = 0;
-            return;
-        }
-
-        if let Some(selected) = self.services_selected_index
-            && let Some(position) = filtered.iter().position(|candidate| *candidate == selected)
+            0
+        } else if let Some(position) = self
+            .services_selected_index
+            .and_then(|selected| filtered.iter().position(|candidate| *candidate == selected))
         {
-            self.status_scroll_offset = position;
-            return;
-        }
+            position
+        } else {
+            self.services_selected_index = filtered.first().copied();
+            0
+        };
 
-        self.services_selected_index = filtered.first().copied();
-        self.status_scroll_offset = 0;
+        if self.status_tab == StatusTab::Services {
+            self.status_scroll_offset = position;
+        }
     }
 
     pub fn toggle_services_failed_filter(&mut self) {
@@ -380,7 +386,8 @@ where
     let query = query.trim();
     let has_query = !query.is_empty();
     let query_is_ascii = query.is_ascii();
-    let query_lower = (!query_is_ascii && has_query).then(|| query.to_lowercase());
+    // Needed whenever an item is not ASCII, whatever the query is.
+    let query_lower = has_query.then(|| query.to_lowercase());
 
     items
         .iter()
@@ -436,8 +443,13 @@ fn leaf_matches_query(
         return contains_ascii_case_insensitive(item.as_bytes(), query.as_bytes());
     }
 
-    let Some(query_lower) = query_lower else {
-        return true;
+    let lowered;
+    let query_lower = match query_lower {
+        Some(lower) => lower,
+        None => {
+            lowered = query.to_lowercase();
+            &lowered
+        }
     };
     item.to_lowercase().contains(query_lower)
 }
@@ -659,6 +671,13 @@ mod tests {
     fn rejects_ascii_query_when_not_present() {
         assert!(!contains_ascii_case_insensitive(b"sqlite", b"brew"));
         assert!(!leaf_matches_query("sqlite", "brew", None, true));
+    }
+
+    /// An ASCII query used to match every non-ASCII item unconditionally.
+    #[test]
+    fn rejects_non_ascii_item_that_does_not_contain_an_ascii_query() {
+        assert!(!leaf_matches_query("café", "wget", None, true));
+        assert!(leaf_matches_query("Café", "caf", None, true));
     }
 
     #[test]

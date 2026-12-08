@@ -67,6 +67,10 @@ pub struct App {
     pub selected_cask_index: Option<usize>,
     pub details_cache: LruCache<String, Details>,
     pub pending_details: Option<String>,
+    /// Whether the in-flight details request for `pending_details` includes
+    /// deps/uses, so a request for them is not mistaken for a duplicate of a
+    /// basic load that is already running.
+    pub pending_details_full: bool,
     pub package_results: Vec<String>,
     pub view_mode: ViewMode,
     pub sizes: Vec<SizeEntry>,

@@ -5,31 +5,51 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::app::{App, Confirmation, InputMode, PackageAction, StatusTab, ViewMode};
+use crate::app::{App, Confirmation, FocusedPanel, InputMode, PackageAction, StatusTab, ViewMode};
 use crate::brew::Origin;
 use crate::format::{format_age, format_date, format_size};
 use crate::ui::util::{panel_block, panel_title, styled_line, symbol};
 
-pub fn draw_details_panel(frame: &mut ratatui::Frame, area: Rect, app: &App, is_focused: bool) {
-    let theme = &app.theme;
+/// How many lines the panel currently has, which bounds how far it scrolls.
+pub fn line_count(app: &App) -> usize {
+    build_lines(app).len()
+}
 
-    let details_lines = if app.pending_confirmation == Some(Confirmation::Autoremove) {
+fn build_lines(app: &App) -> Vec<Line<'static>> {
+    if app.pending_confirmation == Some(Confirmation::Autoremove) {
         build_autoremove_preview_lines(app)
     } else if is_searching(app) {
         build_details_lines(app, app.selected_package_result())
-    } else if app.status_tab == StatusTab::Services {
+    } else if shows_service_inspector(app) {
         build_service_details_lines(app)
     } else {
         match app.view_mode {
             ViewMode::Details => build_details_lines(app, app.selected_package_name()),
             ViewMode::PackageResults => build_package_results(app),
         }
-    };
+    }
+}
 
-    let visible_lines: Vec<Line> = details_lines
-        .into_iter()
-        .skip(app.details_scroll_offset)
-        .collect();
+/// The inspector belongs to the Services tab while the user is working in the
+/// status panel (or has moved on to read its details). Once they are back in
+/// the package list, Details follows the selected package again.
+fn shows_service_inspector(app: &App) -> bool {
+    app.status_tab == StatusTab::Services
+        && matches!(
+            app.focus_panel,
+            FocusedPanel::Status | FocusedPanel::Details
+        )
+}
+
+pub fn draw_details_panel(frame: &mut ratatui::Frame, area: Rect, app: &App, is_focused: bool) {
+    let theme = &app.theme;
+
+    let details_lines = build_lines(app);
+    // Clamped here too, since the content can shrink under a kept offset.
+    let offset = app
+        .details_scroll_offset
+        .min(details_lines.len().saturating_sub(1));
+    let visible_lines: Vec<Line> = details_lines.into_iter().skip(offset).collect();
 
     let block = panel_block(
         app,
@@ -549,6 +569,24 @@ mod tests {
         let mut app = App::new();
         app.dependency_graph = Some(DependencyGraph::new(receipts));
         app
+    }
+
+    /// Leaving the status panel on its Services tab used to pin the Service
+    /// Inspector in place while the user browsed packages.
+    #[test]
+    fn details_follow_the_package_list_once_it_has_focus() {
+        let mut app = App::new();
+        app.leaf_formulae = vec!["wget".to_string()];
+        app.sync_installed_list();
+        app.status_tab = StatusTab::Services;
+
+        app.focus_panel = FocusedPanel::Status;
+        assert!(text(&build_lines(&app)).contains("Service Inspector"));
+
+        app.focus_panel = FocusedPanel::Leaves;
+        let shown = text(&build_lines(&app));
+        assert!(!shown.contains("Service Inspector"));
+        assert!(shown.contains("wget"));
     }
 
     #[test]

@@ -85,8 +85,12 @@ pub fn handle_key_event(
 ) -> Option<anyhow::Result<()>> {
     app.needs_redraw = true;
 
-    if app.input_mode == InputMode::Normal
-        && let Some(action) = global_action_for(key)
+    // Global keys work everywhere except while typing a query, where `?` is
+    // just a character.
+    if matches!(
+        app.input_mode,
+        InputMode::Normal | InputMode::PackageResults
+    ) && let Some(action) = global_action_for(key)
     {
         run_global_action(app, action);
         return None;
@@ -276,7 +280,11 @@ fn run_normal_action(
         NormalAction::CycleTheme => app.cycle_theme(),
         NormalAction::ToggleMouse => app.toggle_mouse(),
         NormalAction::LoadSizes => app.request_sizes(&channels.tx),
-        NormalAction::StatusCheck => app.request_status(&channels.tx),
+        NormalAction::StatusCheck => {
+            app.request_status(&channels.tx);
+            // The Issues tab is part of the status check the user asked for.
+            app.request_doctor(&channels.tx);
+        }
         NormalAction::ToggleView => {
             app.view_mode = match app.view_mode {
                 ViewMode::Details => ViewMode::PackageResults,
@@ -324,8 +332,9 @@ fn run_normal_action(
         NormalAction::OpenHomepage => open_homepage(app, channels),
         NormalAction::BrewUpdate => {
             app.clear_pending_confirmations();
-            app.request_command(CommandKind::Update, &["update"], &channels.tx);
-            app.set_status("Running brew update...");
+            if app.request_command(CommandKind::Update, &["update"], &channels.tx) {
+                app.set_status("Running brew update...");
+            }
         }
         NormalAction::ToggleInstalledKind => {
             app.clear_pending_confirmations();
@@ -371,12 +380,13 @@ fn run_normal_action(
         NormalAction::ServiceInfo => {
             if let Some(service) = selected_service_for_action(app) {
                 app.clear_pending_confirmations();
-                app.request_command(
+                if app.request_command(
                     CommandKind::ServiceInfo,
                     &["services", "info", &service],
                     &channels.tx,
-                );
-                app.set_status(format!("Loading service info for {service}..."));
+                ) {
+                    app.set_status(format!("Loading service info for {service}..."));
+                }
             }
         }
         NormalAction::ToggleServicesFailedFilter => {
@@ -402,12 +412,11 @@ fn run_normal_action(
                 app,
                 Confirmation::SelfUpdate,
                 "Update Brewery via `cargo install brewery --locked --force`? [P] confirm, [Esc] cancel",
+            ) && app.request_command(
+                CommandKind::SelfUpdate,
+                &["install", "brewery", "--locked", "--force"],
+                &channels.tx,
             ) {
-                app.request_command(
-                    CommandKind::SelfUpdate,
-                    &["install", "brewery", "--locked", "--force"],
-                    &channels.tx,
-                );
                 app.set_status("Updating Brewery...");
             }
         }
@@ -424,7 +433,8 @@ fn run_normal_action(
         }
         NormalAction::LoadDetails => app.request_details(DetailsLoad::Basic, &channels.tx),
         NormalAction::LoadDepsUses => {
-            if app.is_cask_mode() {
+            let searching = app.input_mode == InputMode::PackageResults;
+            if app.is_cask_mode() && !searching {
                 app.set_status("Deps/uses are formula-only");
             } else {
                 app.request_details(DetailsLoad::Full, &channels.tx);
@@ -561,8 +571,9 @@ fn handle_package_search_mode_key(
                 return KeyOutcome::Handled;
             }
 
-            app.request_command(CommandKind::Search, &["search", &query], &channels.tx);
-            app.set_status("Searching...");
+            if app.request_command(CommandKind::Search, &["search", &query], &channels.tx) {
+                app.set_status("Searching...");
+            }
         }
         KeyCode::Backspace => {
             app.package_query.pop();
@@ -625,10 +636,37 @@ fn handle_package_results_mode_key(
                 None => app.set_status("No result selected"),
             }
         }
-        _ => return KeyOutcome::Unhandled,
+        _ => {
+            // Browsing results is not text entry, so the normal-mode keys
+            // that make sense for a result still work. Ones that act on the
+            // hidden installed list (upgrade, pin, services...) stay off.
+            return match normal_action_for(key) {
+                Some(action) if works_on_search_results(action) => {
+                    run_normal_action(app, action, channels)
+                }
+                _ => KeyOutcome::Unhandled,
+            };
+        }
     }
 
     KeyOutcome::Handled
+}
+
+fn works_on_search_results(action: NormalAction) -> bool {
+    matches!(
+        action,
+        NormalAction::Quit
+            | NormalAction::CycleTheme
+            | NormalAction::ToggleMouse
+            | NormalAction::StatusCheck
+            | NormalAction::OpenHomepage
+            | NormalAction::LoadDetails
+            | NormalAction::LoadDepsUses
+            | NormalAction::FocusNext
+            | NormalAction::FocusPrev
+            | NormalAction::PrevStatusTab
+            | NormalAction::NextStatusTab
+    )
 }
 
 /// Arms `pending` on the first press, showing `prompt`. Returns true on the
@@ -678,8 +716,9 @@ fn run_or_confirm_package_action(
             args.push("--cask");
         }
         args.push(&pkg);
-        app.request_command(labels.command, &args, &channels.tx);
-        app.set_status(format!("{} {noun}...", labels.verb_ing));
+        if app.request_command(labels.command, &args, &channels.tx) {
+            app.set_status(format!("{} {noun}...", labels.verb_ing));
+        }
     }
 }
 
@@ -689,11 +728,13 @@ fn run_or_confirm_package_action(
 fn toggle_pin(app: &mut App, channels: &RuntimeChannels, pkg: String) {
     app.clear_pending_confirmations();
     if app.is_pinned(&pkg) {
-        app.request_command(CommandKind::Unpin, &["unpin", &pkg], &channels.tx);
-        app.set_status(format!("Unpinning {pkg}..."));
+        if app.request_command(CommandKind::Unpin, &["unpin", &pkg], &channels.tx) {
+            app.set_status(format!("Unpinning {pkg}..."));
+        }
     } else {
-        app.request_command(CommandKind::Pin, &["pin", &pkg], &channels.tx);
-        app.set_status(format!("Pinning {pkg}..."));
+        if app.request_command(CommandKind::Pin, &["pin", &pkg], &channels.tx) {
+            app.set_status(format!("Pinning {pkg}..."));
+        }
     }
 }
 
@@ -715,8 +756,9 @@ fn open_homepage(app: &mut App, channels: &RuntimeChannels) {
     };
 
     app.clear_pending_confirmations();
-    app.request_command(CommandKind::OpenHomepage, &[&url], &channels.tx);
-    app.set_status(format!("Opening {url}"));
+    if app.request_command(CommandKind::OpenHomepage, &[&url], &channels.tx) {
+        app.set_status(format!("Opening {url}"));
+    }
 }
 
 /// `brew autoremove` deletes without asking, so it gets the same two-step
@@ -738,8 +780,9 @@ fn run_or_confirm_autoremove(app: &mut App, channels: &RuntimeChannels) {
         None => "Autoremove unused dependencies? [a] confirm, [Esc] cancel".to_string(),
     };
 
-    if confirm(app, Confirmation::Autoremove, prompt) {
-        app.request_command(CommandKind::Autoremove, &["autoremove"], &channels.tx);
+    if confirm(app, Confirmation::Autoremove, prompt)
+        && app.request_command(CommandKind::Autoremove, &["autoremove"], &channels.tx)
+    {
         app.set_status("Removing unused dependencies...");
     }
 }
@@ -755,8 +798,9 @@ fn run_or_confirm_upgrade_all_outdated(app: &mut App, channels: &RuntimeChannels
     }
 
     let prompt = format!("Upgrade all {outdated} outdated packages? [U] confirm, [Esc] cancel");
-    if confirm(app, Confirmation::UpgradeAllOutdated, prompt) {
-        app.request_command(CommandKind::UpgradeAll, &["upgrade"], &channels.tx);
+    if confirm(app, Confirmation::UpgradeAllOutdated, prompt)
+        && app.request_command(CommandKind::UpgradeAll, &["upgrade"], &channels.tx)
+    {
         app.set_status(format!("Upgrading {outdated} outdated packages..."));
     }
 }
@@ -777,12 +821,13 @@ fn run_or_confirm_service_action(
         action,
         service: service.clone(),
     };
-    if confirm(app, Confirmation::Service(pending), prompt) {
-        app.request_command(
+    if confirm(app, Confirmation::Service(pending), prompt)
+        && app.request_command(
             labels.command,
             &["services", labels.verb, &service],
             &channels.tx,
-        );
+        )
+    {
         app.set_status(format!("{} service...", labels.verb_ing));
     }
 }
@@ -890,6 +935,24 @@ mod tests {
             );
             seen.push(action);
         }
+    }
+
+    /// Browsing search results is not text entry: help, quit, details and
+    /// opening the homepage should all still reach a handler.
+    #[test]
+    fn result_browsing_keeps_the_keys_that_apply_to_a_result() {
+        let plain = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        for ch in ['q', 'g', 'd'] {
+            let action = normal_action_for(plain(ch)).expect("bound");
+            assert!(works_on_search_results(action), "'{ch}'");
+        }
+        let enter = normal_action_for(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(enter.is_some_and(works_on_search_results));
+        // Acts on the installed list, which is hidden while browsing results.
+        assert!(!works_on_search_results(
+            NormalAction::UpgradeSelectedOrOutdated
+        ));
+        assert!(!works_on_search_results(NormalAction::TogglePin));
     }
 
     #[test]
